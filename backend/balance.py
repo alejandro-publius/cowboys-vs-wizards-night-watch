@@ -47,8 +47,11 @@ MAX_COUNT = 10000
 MAX_SEED = 2**32 - 1
 GIT_TIMEOUT = 15
 TEST_TIMEOUT = 45
+LOCKED_TEST_TIMEOUT = 240
+NPM_CACHE_TIMEOUT = 30
 SIM_TIMEOUT = 55
 MAX_ARCHIVE_BYTES = 50 * 1024 * 1024
+MAX_TEST_CHECKOUT_BYTES = 256 * 1024 * 1024
 MAX_CHANGES = 50
 CARDS_DIR = ".kiro/specs/duel-card-pipeline/cards"
 
@@ -256,7 +259,51 @@ def extract_snapshot(repo, commit, dest, mode="lanes"):
     os.remove(tar_path)
 
 
-def run_game_tests(snapshot, node, mode="lanes"):
+def prepare_locked_test_checkout(repo, commit, dest):
+    """Prepare the full committed test context without borrowing the live index or dependencies."""
+    code, tree, _ = git(repo, ["ls-tree", "-rlz", commit], "The candidate tree")
+    if code != 0:
+        raise CheckError("The candidate's tracked test inputs could not be listed.")
+    size, links = 0, []
+    for record in tree.split("\0"):
+        if not record:
+            continue
+        metadata, _, name = record.partition("\t")
+        mode, kind, _, blob_size = metadata.split()
+        if kind != "blob":
+            raise CheckError("The candidate's test checkout contains an unsupported Git submodule.")
+        size += int(blob_size)
+        if size > MAX_TEST_CHECKOUT_BYTES:
+            raise CheckError("The candidate's test checkout is larger than %d MB." % (MAX_TEST_CHECKOUT_BYTES // 2**20))
+        if mode == "120000":
+            links.append(name)
+
+    # A local clone shares object storage but has its own refs, config and index.
+    clone = run_command(["git", "clone", "--shared", "--no-checkout", "--quiet", "--template=",
+                         "--config", "core.hooksPath=" + os.devnull,
+                         "--config", "remote.origin.pushurl=" + os.devnull, "--", repo, dest],
+                        None, GIT_TIMEOUT, "The isolated candidate clone")
+    if clone.returncode != 0:
+        raise CheckError("Could not clone the candidate's Git context.", tail(text_of(clone.stderr)))
+    code, _, detail = git(dest, ["checkout", "--detach", "--quiet", commit], "The isolated candidate checkout")
+    if code != 0:
+        raise CheckError("Could not check out the candidate's exact commit.", tail(detail))
+
+    root = os.path.realpath(dest)
+    for name in links:
+        resolved = os.path.realpath(os.path.join(root, name))
+        if os.path.commonpath([root, resolved]) != root:
+            raise CheckError("The candidate's test checkout contains a link outside the snapshot.")
+
+    # Use the local npm cache and the candidate's lockfile. Never run package lifecycle scripts here.
+    command = ["npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"]
+    result = run_command(command, dest, NPM_CACHE_TIMEOUT, "The locked test dependencies")
+    if result.returncode != 0:
+        raise CheckError("Could not install the candidate's locked test dependencies from the npm cache.",
+                         tail(text_of(result.stderr)))
+
+
+def run_game_tests(snapshot, node, mode="lanes", timeout=TEST_TIMEOUT):
     """Run the pure game tests of a snapshot (plus the Showdown rule tests in Showdown mode). Returns (state, test count)."""
     files = []
     for base, _, names in os.walk(os.path.join(snapshot, "tests", "game")):
@@ -266,7 +313,7 @@ def run_game_tests(snapshot, node, mode="lanes"):
         files += [os.path.join("prototypes", "showdown", n) for n in sorted(os.listdir(showdown)) if n.endswith(".test.js")]
     if not files:
         return "unavailable", None
-    result = run_command([node, "--test"] + sorted(files), snapshot, TEST_TIMEOUT, "The game tests")
+    result = run_command([node, "--test"] + sorted(files), snapshot, timeout, "The game tests")
     output = text_of(result.stdout) + text_of(result.stderr)
     found = re.search(r"^\D*\btests (\d+)\s*$", output, re.MULTILINE)
     count = int(found.group(1)) if found else None
@@ -541,9 +588,15 @@ def compare(config, record, repo, work):
     base_commit, cand_commit = record["baseline"]["commit"], record["candidate"]["commit"]
     cand_dir = os.path.join(work, "candidate")
     mode = config.get("mode", "lanes")
-    extract_snapshot(repo, cand_commit, cand_dir, mode)
+    locked = mode == "showdown" and bool(git(repo, ["ls-tree", "--name-only", cand_commit, "--", "package-lock.json"],
+                                             "The candidate lockfile")[1])
+    if locked:
+        prepare_locked_test_checkout(repo, cand_commit, cand_dir)
+    else:
+        extract_snapshot(repo, cand_commit, cand_dir, mode)
     try:
-        record["rules"]["state"], record["rules"]["tests"] = run_game_tests(cand_dir, node, mode)
+        record["rules"]["state"], record["rules"]["tests"] = run_game_tests(
+            cand_dir, node, mode, LOCKED_TEST_TIMEOUT if locked else TEST_TIMEOUT)
     except CheckError:
         record["rules"]["state"] = "failed"
         raise

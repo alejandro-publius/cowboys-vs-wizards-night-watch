@@ -6,7 +6,7 @@
   "synchronized_by": "Kiro CLI (K-079)",
   "implementation_attribution": "See README and upstream Kiro Night Watch evidence",
   "runtime_parity": {
-    "status": "byte-identical to apps/night-watch at the source commit",
+    "status": "Base mirror bb37f6f was byte-identical to apps/night-watch at the source commit. See local_patches for follow-up exceptions.",
     "method": "git archive of the source commit; git hash-object of each mirror file compared with its upstream blob",
     "files": {
       "LICENSE": "c51f423578d04617adc7ed65fba5be22487855a7",
@@ -30,7 +30,14 @@
       "README.md": "mirror-specific README (root install and test paths); upstream apps/night-watch/README.md is not copied"
     }
   },
-  "local_patches": [],
+  "local_patches": [
+    {
+      "description": "Restore the full test context for lockfile-bearing Showdown candidates",
+      "files": ["backend/balance.py", "backend/test_night_watch.py"],
+      "applied_on": "bb37f6f9720e8710e62ec656d8d4102768f68207",
+      "implementation": "Codex local compatibility candidate"
+    }
+  ],
   "upstreamed_patches": [
     {
       "description": "Optional profile export and real Git extraction regression fixtures",

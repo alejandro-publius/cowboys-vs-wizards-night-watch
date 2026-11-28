@@ -18,14 +18,17 @@ import lean
 import server
 
 
-def git_checkout_fixture(test):
+def git_checkout_fixture(test, files=None):
     """A tiny real Git checkout with one commit at HEAD, removed after the test, so config checks do not depend on
     where this app is installed (apps/night-watch in the game, or a standalone clone)."""
     directory = tempfile.mkdtemp(prefix="night-watch-config-")
     test.addCleanup(shutil.rmtree, directory, ignore_errors=True)
     git = ["git", "-C", directory, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
     subprocess.run(["git", "init", "-q", directory], check=True)
-    Path(directory, "README.md").write_text("fixture\n")
+    for name, body in (files or {"README.md": "fixture\n"}).items():
+        path = Path(directory, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
     subprocess.run(git + ["add", "-A"], check=True)
     subprocess.run(git + ["commit", "-q", "-m", "fixture"], check=True)
     return os.path.realpath(directory)
@@ -124,6 +127,39 @@ class NightWatchTests(unittest.TestCase):
 
 class ShowdownModeTests(unittest.TestCase):
     """Showdown mode: each deal played twice with the first seat swapped (prototypes/showdown/sim.mjs)."""
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("node", "npm", "git")), "needs node, npm and git")
+    def test_locked_candidate_runs_tests_with_commit_context_and_full_inputs(self):
+        key = "packages/frontier-kit/seed.js"
+        repo = git_checkout_fixture(self, {
+            "package.json": '{"name":"test-game","version":"1.0.0","type":"module"}',
+            "package-lock.json": '{"name":"test-game","version":"1.0.0","lockfileVersion":3,'
+                                 '"packages":{"":{"name":"test-game","version":"1.0.0"}}}',
+            key: "export const seed = 42;\n",
+            "src/game/engine.js": "",
+            "prototypes/showdown/rules.js": (
+                "export const createShowdown = (seed, {first}) => ({first, result: null});\n"
+                "export const playTurn = state => ({state: {result: {winner: state.first}}});\n"
+            ),
+            "tests/game/snapshot.test.js": (
+                "import test from 'node:test';\nimport assert from 'node:assert/strict';\n"
+                "import {execFileSync} from 'node:child_process';\n"
+                "import {seed} from '../../packages/frontier-kit/seed.js';\n"
+                "test('tested the committed sources in their own Git context', () => {\n"
+                "  assert.equal(seed, 42);\n"
+                "  assert.equal(execFileSync('git', ['branch', '--show-current'], {encoding: 'utf8'}), '');\n"
+                "  assert.match(execFileSync('git', ['rev-parse', 'HEAD'], {encoding: 'utf8'}), /^[0-9a-f]{40}\\n$/);\n"
+                "});\n"
+            ),
+        })
+        dirty = "live edits should not enter the comparison\n"
+        Path(repo, key).write_text(dirty)
+        config = balance.validate_config({"repo": repo, "mode": "showdown", "count": 2})
+        report = balance.build_report(config, "on-demand")
+        self.assertEqual(report["state"], "steady", report)
+        self.assertEqual(report["rules"], {"state": "passed", "tests": 1})
+        self.assertEqual(report["candidate"]["counts"]["games"], 4)
+        self.assertEqual(Path(repo, key).read_text(), dirty)
 
     def test_config_accepts_only_known_modes_and_keeps_lanes_default(self):
         repo = git_checkout_fixture(self)

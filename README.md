@@ -2,7 +2,7 @@
 
 Night Watch runs inside the Kiro Crew dashboard. Compare Cowboys vs. Wizards revisions on the same CPU match seeds, see faction and starting-seat win shares, and draft a GitHub issue when a run crosses the alert threshold or fails a check.
 
-This repository is a standalone mirror of [`apps/night-watch`](https://github.com/alejandro-publius/cowboys-vs-wizards/tree/7fdc234a59bace2a809a77c188fb193e0846dea1/apps/night-watch) in the Cowboys vs. Wizards game repository. The source is game commit `471e3604f954970bf97d79ee93a6362edaaf2755`, a single test-only commit on top of `7fdc234a59bace2a809a77c188fb193e0846dea1`; at the time of this sync it is on the game branch `kiro/night-watch-standalone-tests` and not yet merged, so the links here point to `7fdc234`. The app runtime and tests here are byte-identical to the source commit; [SOURCE.json](SOURCE.json) lists every file's Git blob hash. This README, `SOURCE.json`, `.gitignore` and `docs/evidence/` are specific to the mirror. Night Watch does not contain the game. It reads the committed rules engine from a separate local game checkout.
+This repository is a standalone mirror of [`apps/night-watch`](https://github.com/alejandro-publius/cowboys-vs-wizards/tree/471e3604f954970bf97d79ee93a6362edaaf2755/apps/night-watch) in the Cowboys vs. Wizards game repository. The last byte-for-byte sync was `bb37f6f`, from game commit `471e3604f954970bf97d79ee93a6362edaaf2755`. [SOURCE.json](SOURCE.json) records the synced blob hashes and the follow-up changes. Night Watch reads the committed rules engine from a separate local game checkout.
 
 ## Verify the standalone extension
 
@@ -14,7 +14,7 @@ node --check ui/index.mjs
 node --check backend/showdown_sim.mjs
 ~~~
 
-The suite has 29 tests and needs `git` and `node` on PATH. All 29 pass from a standalone clone. The configuration tests build their own tiny temporary Git checkout, so they no longer depend on where the app sits. The same files also pass in the game repository, run from its root with `-s apps/night-watch/backend`.
+The suite has 30 tests. Put `git`, `node` and `npm` on PATH to run the checkout fixtures. The tests use temporary Git repositories so they run from the standalone clone or at `apps/night-watch` in the game repository.
 
 The checks cover configuration boundaries, alert thresholds, isolated report storage, Showdown parsing and a two-seat runner fixture, lean intervals, receipt rechecks, issue publishing with a mocked `gh`, scheduled-issue gating and the Host header guard. They do not substitute for a full Crew browser installation or a scheduled-job run.
 
@@ -31,6 +31,8 @@ In Crew’s Library, find **Night Watch**, review its install source and enable 
 Choose a **Mode**. **Showdown** plays each deal twice, once with each faction moving first, through the commit's `prototypes/showdown/rules.js` and its level-2 bot, the same loop as `prototypes/showdown/sim.mjs`. Its report shows the first-player share and the Cowboy share over all games (two per deal). **Lane duel** runs `scripts/simulate-matches.mjs`. Lane duel remains the default for manual runs; the nightly job always uses Showdown.
 
 Night Watch resolves the refs to commits, runs the candidate's game-rule tests and replays the chosen seed range for both commits. It tests the committed code from the checkout on this computer. Reports show the exact revisions, seed range, outcome shifts and any card-spec changes. The app keeps the 20 latest reports.
+
+For Showdown candidates with `package-lock.json`, Night Watch checks out the selected commit inside a temporary local clone. This gives the game tests their tracked packages, fixtures and Git history. It installs dependencies from the local npm cache using the candidate's lockfile with lifecycle scripts disabled. Run the game project's dependency setup once to populate the cache for the chosen revision. A setup error or failing test stops the run before simulation.
 
 The defaults compare seeds 0–999 (deals in Showdown) and flag a faction win-share shift of at least 10 percentage points or a first-seat advantage that grows by at least that much. Results describe these CPU policies and seeds. A rules failure is recorded with diagnostic output. When the checkout has a GitHub origin, eligible reports include an **Open GitHub issue draft** link with the run details.
 
@@ -98,7 +100,9 @@ This project was built for Kiroween 2026. It is an optional local developer tool
 
 ## Verification and limits
 
-For this synchronization, every runtime and test file's Git blob hash matches source commit `471e360`. From the root of a fresh clone of this mirror, all 29 tests pass, including the two historical profile-extraction fixtures. The same files at `apps/night-watch` in the game checkout pass all 29. `node --check` passes for `ui/index.mjs` and `backend/showdown_sim.mjs`. No Crew install, UI run, balance run or schedule was performed for this update, and none is claimed.
+At mirror revision `bb37f6f`, 29 standalone tests and both JavaScript syntax checks passed, and the ten synced files matched game commit `471e360` by Git blob and mode. A Kiro reviewer also updated an existing Crew installation to that revision and reloaded the scheduled Showdown report through the authenticated gateway. The current compatibility check is a local CLI test. [Installed dashboard receipt](https://github.com/alejandro-publius/cowboys-vs-wizards/blob/main/docs/evidence/night-watch-showdown.md#installed-night-watch-dashboard)
+
+The compatibility candidate passed 30 standalone Python tests and both JavaScript syntax checks. A local Showdown comparison from `efe7234` to `07e2b79` passed all 793 tests in Night Watch's game-test selection and played seeds 0–1 from both starting seats. Each revision produced four games and the same counts. This small run checks the candidate checkout and simulation path.
 
 Issue links open a prefilled GitHub draft. The app files issues only through the opt-in `issues --publish` command or opt-in scheduled issues gated by the reviewer. Scheduling remains opt-in using the documented command after a successful manual run.
 
