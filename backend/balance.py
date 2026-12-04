@@ -16,7 +16,7 @@ import tarfile
 import tempfile
 import uuid
 from datetime import datetime, timezone
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 import lean
 
@@ -27,7 +27,8 @@ DEFAULT_CONFIG = {
     "firstSeed": 0,
     "count": 1000,
     "threshold": 10,
-    "mode": "lanes",
+    # New settings use Showdown. A saved or explicit "lanes" keeps the retired lane duel.
+    "mode": "showdown",
     # Absolute target band for first-player and Cowboy shares, {"low": %, "high": %}, or None.
     # Operator-configured; no design target has been approved, so the default is off.
     "band": None,
@@ -40,7 +41,8 @@ DEFAULT_CONFIG = {
 AUTO_ISSUES = ("off", "lean")
 
 # "showdown" plays each deal twice with the first seat swapped (prototypes/showdown/sim.mjs);
-# "lanes" runs the lane duel through scripts/simulate-matches.mjs.
+# "lanes" runs the retired lane duel through scripts/simulate-matches.mjs. Reports and helpers
+# without a mode predate Showdown, so they keep meaning "lanes".
 MODES = ("showdown", "lanes")
 
 MAX_COUNT = 10000
@@ -54,6 +56,11 @@ MAX_ARCHIVE_BYTES = 50 * 1024 * 1024
 MAX_TEST_CHECKOUT_BYTES = 256 * 1024 * 1024
 MAX_CHANGES = 50
 CARDS_DIR = ".kiro/specs/duel-card-pipeline/cards"
+OBJECT_ID = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
+# Git commands that build the private test checkout read only its own config: no global or system file
+# (credential helpers, filters, hooks, URL rewrites), so preparing it borrows nothing from the user's setup.
+PRIVATE_GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+NPM_UNCACHED = re.compile(r"request to (\S+) failed: cache mode is 'only-if-cached'")
 
 REQUIRED_PATHS = {
     "lanes": ["package.json", "src/game", "scripts/play-match.mjs", "scripts/simulate-matches.mjs"],
@@ -155,10 +162,12 @@ def child_env():
     return env
 
 
-def run_command(argv, cwd, timeout, label, stdout=None):
+def run_command(argv, cwd, timeout, label, stdout=None, extra_env=None):
+    env = child_env()
+    env.update(extra_env or {})
     try:
         return subprocess.run(
-            argv, cwd=cwd, env=child_env(), timeout=timeout, stdin=subprocess.DEVNULL,
+            argv, cwd=cwd, env=env, timeout=timeout, stdin=subprocess.DEVNULL,
             stdout=stdout if stdout is not None else subprocess.PIPE, stderr=subprocess.PIPE,
         )
     except subprocess.TimeoutExpired:
@@ -176,8 +185,8 @@ def tail(text, limit=2000):
     return text if len(text) <= limit else "..." + text[-limit:]
 
 
-def git(repo, args, label, timeout=GIT_TIMEOUT):
-    result = run_command(["git", "-C", repo] + args, None, timeout, label)
+def git(repo, args, label, timeout=GIT_TIMEOUT, extra_env=None):
+    result = run_command(["git", "-C", repo] + args, None, timeout, label, extra_env=extra_env)
     return result.returncode, text_of(result.stdout).strip(), text_of(result.stderr).strip()
 
 
@@ -197,13 +206,22 @@ def repo_root(path):
     return os.path.realpath(path)
 
 
+def is_shallow(repo):
+    """True when the checkout's history stops at a shallow boundary (a --depth clone or fetch)."""
+    return git(repo, ["rev-parse", "--is-shallow-repository"], "git")[1] == "true"
+
+
 def resolve_ref(repo, ref, name="ref"):
     try:
         code, out, _ = git(repo, ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"], "git")
+        found = code == 0 and re.fullmatch(OBJECT_ID, out)
+        shallow = not found and is_shallow(repo)
     except CheckError as error:
         raise ConfigError(str(error))
-    if code != 0 or not re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", out):
-        raise ConfigError("The %s ref '%s' is not a commit in this repository. Fetch it locally or choose another ref." % (name, ref))
+    if not found:
+        raise ConfigError("The %s ref '%s' is not a commit in this repository. Fetch it locally or choose another ref.%s" % (
+            name, ref, " The checkout is a shallow clone, so older commits are missing: run git fetch --unshallow in it "
+                       "to fetch them." if shallow else ""))
     return out
 
 
@@ -219,6 +237,12 @@ def node_command():
 
 # ---------------------------------------------------------------- snapshots
 
+def missing_engine(commit, path, mode):
+    hint = " Revisions from before Showdown need the lanes mode." if mode == "showdown" else ""
+    return CheckError("Commit %s has no %s. Choose a ref that contains the %s engine and simulator.%s" % (
+        commit[:10], path, mode, hint))
+
+
 def extract_snapshot(repo, commit, dest, mode="lanes"):
     """Write only the needed files of one commit into dest, using git archive."""
     paths = []
@@ -228,7 +252,7 @@ def extract_snapshot(repo, commit, dest, mode="lanes"):
         if code == 0 and out:
             paths.append(path)
         elif path in required:
-            raise CheckError("Commit %s has no %s. Choose a ref that contains the %s engine and simulator." % (commit[:10], path, mode))
+            raise missing_engine(commit, path, mode)
     tar_path = dest + ".tar"
     with open(tar_path, "wb") as handle:
         result = run_command(["git", "-C", repo, "archive", "--format=tar", commit, "--"] + paths, None, GIT_TIMEOUT, "git archive", stdout=handle)
@@ -259,35 +283,135 @@ def extract_snapshot(repo, commit, dest, mode="lanes"):
     os.remove(tar_path)
 
 
-def prepare_locked_test_checkout(repo, commit, dest):
-    """Prepare the full committed test context without borrowing the live index or dependencies."""
-    code, tree, _ = git(repo, ["ls-tree", "-rlz", commit], "The candidate tree")
+def private_git(dest, args, label):
+    """Git in the private test checkout: only its own config, and no transport, so it never fetches."""
+    return git(dest, ["-c", "protocol.allow=never"] + args, label, extra_env=PRIVATE_GIT_ENV)
+
+
+def local_history(repo):
+    """The checkout's object folder and shallow boundary, which the private test checkout reads in place."""
+    paths = []
+    for name in ("objects", "shallow"):
+        code, out, detail = git(repo, ["rev-parse", "--git-path", name], "git")
+        if code != 0 or not out:
+            raise CheckError("Could not find the Git objects of the selected checkout.", tail(detail))
+        paths.append(os.path.realpath(os.path.join(repo, out)))
+    objects, shallow = paths
+    # The folder becomes the single line of the private checkout's alternates file.
+    if re.search(r"[\x00-\x1f\x7f]", objects):
+        raise CheckError("The selected checkout's Git objects are in a folder whose path has control characters. "
+                         "Move the checkout to a plain path and run the check again.")
+    if not os.path.isdir(objects):
+        raise CheckError("The selected checkout's Git objects folder is missing.")
+    boundary = []
+    if os.path.lexists(shallow):
+        try:
+            with open(shallow, encoding="ascii") as handle:
+                boundary = handle.read().split()
+        except (OSError, ValueError):
+            boundary = None
+        if boundary is None or not all(re.fullmatch(OBJECT_ID, oid) for oid in boundary):
+            raise CheckError("The selected checkout's shallow history file could not be read.")
+    return objects, boundary
+
+
+def objects_missing(commit):
+    return CheckError("Some Git objects of commit %s are missing from the selected checkout, as in a partial or damaged "
+                      "clone. Fetch them there, for example by checking out that commit once, then run the check again."
+                      % commit[:10])
+
+
+def checkout_failure(commit, detail):
+    if re.search(r"unable to read|bad object|missing|could not read|corrupt", detail, re.IGNORECASE):
+        return str(objects_missing(commit))
+    return "Could not check out the candidate's exact commit."
+
+
+def locked_package(url):
+    """name@version of a registry tarball URL such as .../@scope/name/-/name-1.0.0.tgz, else the URL itself."""
+    path, _, archive = unquote(urlsplit(url).path).partition("/-/")
+    parts = path.strip("/").split("/")
+    name = "/".join(parts[-2:]) if len(parts) > 1 and parts[-2].startswith("@") else parts[-1]
+    stem = parts[-1] + "-"
+    if archive.startswith(stem) and archive.endswith(".tgz") and len(archive) > len(stem) + 4:
+        return "%s@%s" % (name, archive[len(stem):-4])
+    return url
+
+
+def locked_dependency_error(stderr, commit):
+    """The install failure; a cold npm cache names the missing packages and how to fill the cache."""
+    missing = []
+    for url in NPM_UNCACHED.findall(stderr):
+        package = locked_package(url)
+        if package not in missing:
+            missing.append(package)
+    if not missing and "ENOTCACHED" not in stderr:
+        return CheckError("Could not install the candidate's locked test dependencies from the npm cache.", tail(stderr))
+    return CheckError(
+        "The npm cache on this computer is missing %s from the candidate's package-lock.json. Night Watch installs "
+        "test packages offline from that cache. With network access, run npm ci --ignore-scripts once in a checkout of "
+        "commit %s to fill it, then run the check again." % (", ".join(missing[:3]) or "a locked package", commit[:10]),
+        tail(stderr))
+
+
+def prepare_locked_test_checkout(repo, commit, dest, mode="showdown"):
+    """Check out one commit's full committed test context without borrowing the live index or dependencies.
+
+    A private repository reads the checkout's objects in place (no clone, copy or fetch, so a shallow checkout costs
+    the same as a full one) and keeps its own config, refs, index and copy of any shallow boundary. Its Git history
+    therefore stops where the checkout's history stops, HEAD is the exact commit, and the checkout is never written.
+    Packages come from the local npm cache with lifecycle scripts disabled."""
+    # No transport, so a partial clone reports missing blobs instead of fetching them.
+    code, tree, _ = git(repo, ["-c", "protocol.allow=never", "ls-tree", "-rlz", commit], "The candidate tree")
     if code != 0:
         raise CheckError("The candidate's tracked test inputs could not be listed.")
-    size, links = 0, []
+    size, links, names = 0, [], []
     for record in tree.split("\0"):
         if not record:
             continue
         metadata, _, name = record.partition("\t")
-        mode, kind, _, blob_size = metadata.split()
+        file_mode, kind, _, blob_size = metadata.split()
         if kind != "blob":
             raise CheckError("The candidate's test checkout contains an unsupported Git submodule.")
+        if not blob_size.isdigit():
+            raise objects_missing(commit)
         size += int(blob_size)
         if size > MAX_TEST_CHECKOUT_BYTES:
             raise CheckError("The candidate's test checkout is larger than %d MB." % (MAX_TEST_CHECKOUT_BYTES // 2**20))
-        if mode == "120000":
+        if file_mode == "120000":
             links.append(name)
+        names.append(name)
+    for path in REQUIRED_PATHS[mode]:
+        if not any(name == path or name.startswith(path + "/") for name in names):
+            raise missing_engine(commit, path, mode)
 
-    # A local clone shares object storage but has its own refs, config and index.
-    clone = run_command(["git", "clone", "--shared", "--no-checkout", "--quiet", "--template=",
-                         "--config", "core.hooksPath=" + os.devnull,
-                         "--config", "remote.origin.pushurl=" + os.devnull, "--", repo, dest],
-                        None, GIT_TIMEOUT, "The isolated candidate clone")
-    if clone.returncode != 0:
-        raise CheckError("Could not clone the candidate's Git context.", tail(text_of(clone.stderr)))
-    code, _, detail = git(dest, ["checkout", "--detach", "--quiet", commit], "The isolated candidate checkout")
-    if code != 0:
-        raise CheckError("Could not check out the candidate's exact commit.", tail(detail))
+    objects, boundary = local_history(repo)
+    init = ["git", "init", "--quiet", "--template="] + (["--object-format=sha256"] if len(commit) == 64 else [])
+    result = run_command(init + ["--", dest], None, GIT_TIMEOUT, "The private candidate repository",
+                         extra_env=PRIVATE_GIT_ENV)
+    if result.returncode != 0:
+        raise CheckError("Could not create the private candidate repository.", tail(text_of(result.stderr)))
+    git_dir = os.path.join(dest, ".git")
+    os.makedirs(os.path.join(git_dir, "objects", "info"), exist_ok=True)
+    with open(os.path.join(git_dir, "objects", "info", "alternates"), "w", encoding="utf-8") as handle:
+        handle.write(objects + "\n")
+    if boundary:
+        with open(os.path.join(git_dir, "shallow"), "w", encoding="ascii") as handle:
+            handle.write("\n".join(boundary) + "\n")
+    # No hooks, and an origin that names the local checkout but refuses pushes.
+    for key, value in (("core.hooksPath", os.devnull), ("remote.origin.url", repo),
+                       ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+                       ("remote.origin.pushurl", os.devnull)):
+        code, _, detail = private_git(dest, ["config", key, value], "The private candidate repository")
+        if code != 0:
+            raise CheckError("Could not configure the private candidate repository.", tail(detail))
+    code, _, detail = private_git(dest, ["checkout", "--detach", "--quiet", commit], "The isolated candidate checkout")
+    # Git reports unreadable objects but can still exit 0 with files left out, so any error line fails the checkout.
+    if code != 0 or re.search(r"^(error|fatal):", detail, re.MULTILINE):
+        raise CheckError(checkout_failure(commit, detail), tail(detail))
+    code, head, _ = private_git(dest, ["rev-parse", "--verify", "HEAD"], "The isolated candidate checkout")
+    if code != 0 or head != commit:
+        raise CheckError("The private test checkout is not at commit %s." % commit[:10])
 
     root = os.path.realpath(dest)
     for name in links:
@@ -299,8 +423,34 @@ def prepare_locked_test_checkout(repo, commit, dest):
     command = ["npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"]
     result = run_command(command, dest, NPM_CACHE_TIMEOUT, "The locked test dependencies")
     if result.returncode != 0:
-        raise CheckError("Could not install the candidate's locked test dependencies from the npm cache.",
-                         tail(text_of(result.stderr)))
+        raise locked_dependency_error(text_of(result.stderr), commit)
+
+
+def missing_history(repo, error):
+    """A failed locked test run, plus the fetch to try when the checkout's Git history is incomplete."""
+    try:
+        shallow = is_shallow(repo)
+        absent = []
+        for line in re.findall(r"git fetch\b.*", error.detail):
+            for oid in re.findall(r"\b%s\b" % OBJECT_ID, line):
+                if oid not in absent and git(repo, ["-c", "protocol.allow=never", "cat-file", "-e", oid + "^{commit}"],
+                                             "git")[0] != 0:
+                    absent.append(oid)
+    except CheckError:
+        return error
+    if absent:
+        named = absent[:3]
+        advice = ("The test output names %s %s, which the game checkout does not have. Run git fetch %sorigin %s in it%s, "
+                  "then run the check again." % (
+                      "commit" if len(named) == 1 else "commits", ", ".join(oid[:10] for oid in named),
+                      "--depth=1 " if shallow else "", " ".join(named),
+                      " (or git fetch --unshallow for its whole history)" if shallow else ""))
+    elif shallow:
+        advice = ("The game checkout is a shallow clone. If a failing test reads older commits, run git fetch --unshallow "
+                  "in it, then run the check again.")
+    else:
+        return error
+    return CheckError("%s %s" % (error, advice), error.detail)
 
 
 def run_game_tests(snapshot, node, mode="lanes", timeout=TEST_TIMEOUT):
@@ -570,7 +720,8 @@ def build_report(config, source):
         record["message"] = str(error)
         if error.detail:
             detail = error.detail
-            for prefix in {work, os.path.realpath(work)}:
+            # Longest prefix first, so macOS's /private/var/... spelling is not left behind as "/private".
+            for prefix in sorted({work, os.path.realpath(work)}, key=len, reverse=True):
                 detail = detail.replace("file://" + prefix + "/", "").replace(prefix + "/", "")
             record["detail"] = detail
     finally:
@@ -604,8 +755,10 @@ def compare(config, record, repo, work):
     try:
         record["rules"]["state"], record["rules"]["tests"] = run_game_tests(
             cand_dir, node, mode, LOCKED_TEST_TIMEOUT if locked else TEST_TIMEOUT)
-    except CheckError:
+    except CheckError as error:
         record["rules"]["state"] = "failed"
+        if locked and error.detail:
+            raise missing_history(repo, error)
         raise
     cand_counts = simulate(cand_dir, node, config)
     record["candidate"]["counts"] = cand_counts
