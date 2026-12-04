@@ -400,8 +400,82 @@ def _plural(number, noun):
     return "%d %s%s" % (number, noun, "" if number == 1 else "s")
 
 
-def verify_summary(receipt, found):
-    """Report lines for a receipt that lean.recheck accepted, with the counts behind its verdicts."""
+# The counts lean.measure and balance.judge read. lean.recheck checks the candidate's totals; verify checks both sides.
+VERIFY_COUNTS = ("cowboy", "wizard", "draw", "first", "second")
+
+
+def _verify_counts(side, counts, games):
+    """One side's counts: whole numbers of 0 or more, with the game and seat totals lean.recheck checks."""
+    values = [counts[key] for key in VERIFY_COUNTS] + ([counts["games"]] if "games" in counts else [])
+    if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in values):
+        raise ValueError("The receipt's %s counts must be whole numbers, 0 or more." % side)
+    if counts.get("games", games) != games or counts["cowboy"] + counts["wizard"] + counts["draw"] != games:
+        raise ValueError("The receipt's %s counts do not add up to its %d games." % (side, games))
+    if counts["first"] + counts["second"] != counts["cowboy"] + counts["wizard"]:
+        raise ValueError("The receipt's %s seat and faction wins disagree." % side)
+
+
+def verify_receipt(receipt):
+    """Check one receipt against its own numbers. Return (findings, shift message); raise ValueError if they disagree.
+
+    lean.recheck, the check issue publication relies on, covers the candidate's shares, the lean verdict and the
+    findings. This adds the rest of the comparison: whole-number counts on both sides, the baseline's game and seat
+    totals and its lean.measure shares, sameCommit against the two commits (one commit has one set of counts), and the
+    shift state that balance.judge gives at the recorded threshold. A run that failed before it recorded baseline
+    counts must have the state failed, which leaves it no findings; its shift message is then None. Nothing is run.
+    """
+    found = lean.recheck(receipt)
+    seeds = receipt["seeds"]
+    if seeds["deals"] < 1 or seeds["gamesPerDeal"] != (2 if receipt["mode"] == "showdown" else 1):
+        raise ValueError("The receipt's seed range must cover at least one deal, with 2 games per deal in Showdown"
+                         " mode and 1 in lane mode.")
+    games, cand, base = seeds["games"], receipt["samples"]["candidate"], receipt["samples"]["baseline"]
+    _verify_counts("candidate", cand, games)
+    same = receipt["baseline"]["commit"] == receipt["candidate"]["commit"]
+    if receipt["sameCommit"] is not same:
+        raise ValueError("The receipt's sameCommit flag does not match its baseline and candidate commits.")
+    if base is not None:
+        _verify_counts("baseline", base, games)
+    if same and (base is None or any(base[key] != cand[key] for key in VERIFY_COUNTS)):
+        # balance.compare simulates a single commit once and records those counts for both sides.
+        raise ValueError("The receipt names one commit for both sides, so its baseline counts must be the candidate's.")
+    if receipt["measured"]["baseline"] != (lean.measure(base) if base is not None else None):
+        raise ValueError("The receipt's measured baseline shares do not match its baseline counts.")
+    shift = receipt["shift"]
+    if base is None:
+        # The run failed after the candidate simulation, for example in the baseline's, so nothing was compared.
+        if shift["state"] != "failed":
+            raise ValueError("The receipt has no baseline counts, so its shift state can only be failed.")
+        return found, None
+    threshold = shift["threshold"]
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 1 <= threshold <= 100:
+        raise ValueError("The receipt's shift threshold must be from 1 to 100 percentage points.")
+    # The run judged with its deal count; the divisor is the game total either way (Showdown counts carry it).
+    state, message = balance.judge({"count": games, "threshold": threshold}, base, cand)
+    if shift["state"] != state:
+        raise ValueError("The receipt's shift state does not match its counts, which give %s at its %g pp threshold."
+                         % (state, threshold))
+    return found, message
+
+
+def _count_line(counts):
+    return "%s, %s, %s; %s, %s." % (
+        _plural(counts["cowboy"], "Cowboy win"), _plural(counts["wizard"], "Wizard win"), _plural(counts["draw"], "draw"),
+        _plural(counts["first"], "first-player win"), _plural(counts["second"], "second-player win"))
+
+
+def _share_line(measured):
+    return "%s: first player %s; Cowboy %s." % (
+        _plural(measured["firstPlayer"]["decisive"], "decisive game"), _share(measured["firstPlayer"]),
+        _share(measured["cowboy"]))
+
+
+def verify_summary(receipt, found, shift_message):
+    """Report lines for a receipt that verify_receipt accepted, with the counts behind its verdicts.
+
+    shift_message is balance.judge's message for the counts, or None when the run recorded no baseline counts. The
+    receipt's own shift message is neither checked nor printed.
+    """
     seeds, counts = receipt["seeds"], receipt["samples"]["candidate"]
     measured, band = receipt["measured"]["candidate"], receipt["band"]
     cand, base = receipt["candidate"]["commit"], receipt["baseline"]["commit"]
@@ -412,16 +486,24 @@ def verify_summary(receipt, found):
         "%s receipt (%s): candidate %s, baseline %s; seeds %d-%d, %s." % (
             "Showdown" if receipt["mode"] == "showdown" else "Lane duel", receipt["schema"], cand[:12],
             "is the same commit" if base == cand else base[:12], seeds["from"], seeds["to"], games),
-        "Candidate counts: %s, %s, %s; %s, %s." % (
-            _plural(counts["cowboy"], "Cowboy win"), _plural(counts["wizard"], "Wizard win"), _plural(counts["draw"], "draw"),
-            _plural(counts["first"], "first-player win"), _plural(counts["second"], "second-player win")),
-        "Shares of %s: first player %s; Cowboy %s." % (
-            _plural(measured["firstPlayer"]["decisive"], "decisive game"), _share(measured["firstPlayer"]),
-            _share(measured["cowboy"])),
-        "Lean verdict: %s (%s). Findings: %s." % (
-            receipt["lean"]["verdict"], "target band %g-%g%%" % (band["low"], band["high"]) if band else "no target band",
-            len(found) or "none"),
+        "Candidate counts: " + _count_line(counts),
+        "Shares of " + _share_line(measured),
     ]
+    baseline = receipt["samples"]["baseline"]
+    if baseline is None:
+        lines += ["Baseline counts: none; the run failed before recording them.",
+                  "Shift verdict: failed, so the receipt has no findings."]
+    else:
+        if receipt["sameCommit"]:
+            lines.append("Baseline counts and shares: identical to the candidate's (same commit).")
+        else:
+            lines += ["Baseline counts: " + _count_line(baseline),
+                      "Baseline shares of " + _share_line(receipt["measured"]["baseline"])]
+        lines.append("Shift verdict: %s (threshold %g pp). %s" % (
+            receipt["shift"]["state"], receipt["shift"]["threshold"], shift_message))
+    lines.append("Lean verdict: %s (%s). Findings: %s." % (
+        receipt["lean"]["verdict"], "target band %g-%g%%" % (band["low"], band["high"]) if band else "no target band",
+        len(found) or "none"))
     lines += ["  - " + finding["title"] for finding in found]
     paired = receipt.get("paired")
     if paired is not None:
@@ -437,7 +519,8 @@ def verify_summary(receipt, found):
 
 
 def verify_cli(args):
-    """Offline consistency check of one receipt file with lean.recheck, the check issue publication relies on.
+    """Offline consistency check of one receipt file: lean.recheck, the check issue publication relies on, plus the
+    baseline and shift checks in verify_receipt.
 
     It reads the file and runs nothing: no rules tests, bots, Git, Node, gh, schedule or commands the receipt lists.
     """
@@ -445,8 +528,8 @@ def verify_cli(args):
     try:
         with open(path, encoding="utf-8") as handle:
             receipt = json.load(handle)
-        found = lean.recheck(receipt)
-        lines = verify_summary(receipt, found)
+        found, shift = verify_receipt(receipt)
+        lines = verify_summary(receipt, found, shift)
     except OSError as error:
         reason = "The file could not be read (%s)." % (error.strerror or error)
     except UnicodeDecodeError:
@@ -468,9 +551,11 @@ def verify_cli(args):
         print("Night Watch verified receipt consistency: %s" % path)
         for line in lines:
             print("  " + line)
-        print("This checks the receipt's consistency only: its shares, verdicts and findings agree with its recorded"
-              " counts. Nothing was run, including the commands it lists; the separate evaluate command runs the"
-              " rules tests and bots.")
+        print("This checks the receipt's consistency only: its counts are whole numbers with the right game and seat"
+              " totals; its shares, shift and lean verdicts and findings match those counts; and its sameCommit flag"
+              " matches its commits. It takes the counts, threshold and band as recorded and does not check its other"
+              " fields, such as the shift message, rules-test result and card changes. Nothing was run, including the"
+              " commands it lists; the separate evaluate command runs the rules tests and bots.")
         return 0
     print("Night Watch did not verify %s. %s" % (path, reason), file=sys.stderr)
     return 1
@@ -531,11 +616,18 @@ def main(argv):
     publish.add_argument("--publish", action="store_true", help="really create issues; without it this is a dry run")
     verify = commands.add_parser(
         "verify", help="verify receipt consistency offline; runs no rules or bots (evaluate does)",
-        description="Verify receipt consistency offline. Night Watch recomputes the receipt's measurements, verdicts"
-                    " and findings from its own recorded counts with the check that issue publication uses, then"
-                    " reports those counts. It reads only the file: no rules tests, bots, Git, Node, gh, schedule or"
-                    " commands listed in the receipt are run. The separate evaluate command runs the rules tests and"
-                    " bots and writes a new receipt. Exits 1 when the file is unreadable, malformed or inconsistent.")
+        description="Verify receipt consistency offline. Night Watch recomputes the candidate's shares, lean verdict"
+                    " and findings from the receipt's own counts with the check that issue publication uses. It then"
+                    " checks the baseline side: its counts must add up to the same game and seat totals and give its"
+                    " recorded shares; sameCommit must match the two commits, and one commit must have the same"
+                    " counts on both sides; and the shift state must be the one the shift check gives for the two"
+                    " sets of counts at the recorded threshold. All counts must be whole numbers, 0 or more, from at"
+                    " least one deal (two games per deal in Showdown mode). A receipt without baseline counts must"
+                    " record a failed run, which has no findings. It takes the counts, threshold and band as recorded"
+                    " and does not check the receipt's other fields, such as the shift message, rules-test result and"
+                    " card changes. It reads only the file: no rules tests, bots, Git, Node, gh, schedule or commands"
+                    " listed in the receipt are run. The separate evaluate command runs the rules tests and bots and"
+                    " writes a new receipt. Exits 1 when the file is unreadable, malformed or inconsistent.")
     verify.add_argument("--receipt", required=True, metavar="FILE", help="receipt JSON file, such as one from evaluate --out")
     args = parser.parse_args(argv)
     if args.command == "evaluate":
