@@ -656,7 +656,18 @@ def provenance(repo, record):
         node_version = text_of(result.stdout).strip() or None
     except CheckError:
         node_version = None
-    rules = "prototypes/showdown/rules.js" if mode == "showdown" else "src/game/rules.js"
+    # prototypes/showdown/rules.js only re-exports src/game/showdown/rules.js, so Showdown records the active
+    # source's blob and falls back to the wrapper, separately for each commit, when the source is absent.
+    rules = (["src/game/showdown/rules.js", "prototypes/showdown/rules.js"] if mode == "showdown"
+             else ["src/game/rules.js"])
+
+    def rules_blob(commit):
+        for path in rules:
+            blob = blob_id(repo, commit, path)
+            if blob:
+                return blob
+        return None
+
     checkout = '"$NIGHT_WATCH_GAME_CHECKOUT"'
     evaluate = ["python3", "backend/server.py", "evaluate", "--repo", checkout,
                 "--baseline", base, "--candidate", cand, "--mode", mode,
@@ -678,8 +689,8 @@ def provenance(repo, record):
     return {
         "bot": bot,
         "repository": checkout_repository(repo),
-        "candidateRules": blob_id(repo, cand, rules),
-        "baselineRules": blob_id(repo, base, rules),
+        "candidateRules": rules_blob(cand),
+        "baselineRules": rules_blob(base),
         "runner": runner,
         "commands": [" ".join(evaluate)] + direct,
     }
