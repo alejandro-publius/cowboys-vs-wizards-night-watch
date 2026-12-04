@@ -54,6 +54,8 @@
 .night-watch :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .night-watch .feedback { min-height: 31px; padding-top: 6px; color: var(--muted); font-size: 13px; }
 .night-watch .error-message { border-left: 2px solid var(--failure); padding: 7px 11px; margin-bottom: 13px; color: var(--failure); }
+.night-watch .waiting { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; border-left: 2px solid var(--warning); padding: 4px 0 4px 11px; margin-bottom: 16px; }
+.night-watch .waiting p { flex: 1 1 320px; }
 .night-watch .panel { min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 .night-watch .quiet { color: var(--muted); }
 .night-watch code { background: transparent; color: var(--muted); font: 12px var(--mono); }
@@ -107,7 +109,22 @@
 .night-watch .empty p { color: var(--muted); margin-top: 5px; }
 .night-watch .diagnostic pre { overflow-wrap: anywhere; white-space: pre-wrap; font: 12px/1.5 var(--mono); }
 .night-watch .diagnostic summary { cursor: pointer; }
-.night-watch .seat-panel, .night-watch .changes-panel, .night-watch .history-panel, .night-watch .diagnostic { margin-top: 14px; }
+.night-watch .seat-panel, .night-watch .changes-panel, .night-watch .history-panel, .night-watch .diagnostic,
+.night-watch .lean-panel, .night-watch .paired-panel { margin-top: 14px; }
+.night-watch .panel-body { padding: 0 17px 16px; }
+.night-watch .panel-body > .finding:first-child { margin-top: 0; }
+.night-watch .panel-body > :last-child { margin-bottom: 0; }
+.night-watch .paired-note { margin-top: 6px; color: var(--muted); font-size: 13px; }
+.night-watch .paired-detail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); border-top: 1px solid var(--border); }
+.night-watch .paired-block { min-width: 0; padding-bottom: 14px; }
+.night-watch .paired-block + .paired-block { border-left: 1px solid var(--border); }
+.night-watch .paired-block .paired-note { padding: 0 17px; font-size: 12px; }
+.night-watch .paired-panel caption { caption-side: top; padding: 13px 17px 9px; text-align: left; font-size: 13px; font-weight: 620; }
+.night-watch .side-table th:not(:first-child), .night-watch .side-table td { text-align: right; }
+.night-watch .side-table tbody th { white-space: normal; }
+.night-watch .side-table td, .night-watch .game-table tbody th { font: 12px var(--mono); white-space: nowrap; }
+.night-watch .game-table td { white-space: nowrap; }
+.night-watch .setup-panel { margin-bottom: 16px; }
 .night-watch .changes-panel ul { padding: 0; margin: 0; list-style: none; }
 .night-watch .changes-panel li { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; border-top: 1px solid var(--border); padding: 9px 17px; }
 .night-watch .changes-panel li > span { color: var(--muted); }
@@ -122,8 +139,13 @@
 .night-watch .settings-fields label { display: grid; grid-column: span 2; gap: 5px; color: var(--muted); font-size: 12px; }
 .night-watch .settings-fields label:nth-child(2), .night-watch .settings-fields label:nth-child(3) { grid-column: span 3; }
 .night-watch .settings-fields .wide { grid-column: 1 / -1; }
-.night-watch .settings input { width: 100%; min-height: 38px; padding: 6px 9px; background: var(--control); color: var(--ink); border: 1px solid var(--border); border-radius: 5px; font: inherit; }
+.night-watch .settings input, .night-watch .settings select { width: 100%; min-height: 38px; padding: 6px 9px; background: var(--control); color: var(--ink); border: 1px solid var(--border); border-radius: 5px; font: inherit; }
 .night-watch .settings-note { margin: 8px 0 12px; font-size: 12px; }
+
+@media (max-width: 900px) {
+  .night-watch .paired-detail { grid-template-columns: minmax(0, 1fr); }
+  .night-watch .paired-block + .paired-block { border-left: 0; border-top: 1px solid var(--border); }
+}
 
 @media (max-width: 760px) {
   .night-watch .comparison-layout { grid-template-columns: minmax(0, 1fr); }
@@ -140,6 +162,7 @@
   .night-watch .revision.run-seeds > code { grid-row: 2; }
   .night-watch .settings-fields label:nth-child(n) { grid-column: 1 / -1; }
   .night-watch th, .night-watch td { padding-inline: 9px; }
-  .night-watch .panel-heading, .night-watch .outcome-bars { padding-inline: 11px; }
+  .night-watch .panel-heading, .night-watch .outcome-bars, .night-watch .panel-body, .night-watch .panel-message { padding-inline: 11px; }
+  .night-watch .paired-panel caption, .night-watch .paired-block .paired-note { padding-inline: 9px; }
   .night-watch .swatch { margin-right: 5px; }
 }

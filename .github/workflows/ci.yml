@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  standalone:
+    name: Standalone checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out Night Watch
+        # Same pin as the game repository.
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
+        with:
+          node-version: 22
+
+      - name: Python tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -m unittest discover -s backend -p 'test_*.py' -v
+
+      - name: JavaScript syntax
+        run: |
+          node --check ui/index.mjs
+          node --check backend/showdown_sim.mjs
+
+  integration:
+    name: Current Showdown (game 483a0bf)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GAME_REPOSITORY: alejandro-publius/cowboys-vs-wizards
+      GAME_SHA: 483a0bf755c4ccb838f7004443e9b29502ab5ed2
+    steps:
+      - name: Check out Night Watch
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          path: night-watch
+          persist-credentials: false
+
+      - name: Check out the game at the pinned commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ${{ env.GAME_REPOSITORY }}
+          ref: ${{ env.GAME_SHA }}
+          path: game
+          fetch-depth: 1
+          persist-credentials: false
+
+      # With only the pinned commit, 14 game tests fail: the Billy replay and the property
+      # receipt read two older objects. Fetch just those, keeping the clone shallow.
+      - name: Fetch the two older objects the game tests read
+        working-directory: game
+        run: |
+          git fetch --no-tags --depth=1 origin \
+            eedab9385931e093e156fdb7885c470eb2ec64eb 70303354b2cde4af3cba8801122f3c44842ba6d7
+
+      - name: Set up Node
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
+        with:
+          node-version: 22
+
+      # Night Watch installs the candidate's locked dependencies with npm ci --offline,
+      # so the npm cache must already hold them.
+      - name: Fill the npm cache from the game lockfile
+        working-directory: game
+        run: npm ci --ignore-scripts
+
+      - name: Evaluate the game commit against itself (Showdown, 4 deals)
+        working-directory: night-watch
+        run: |
+          status=0
+          python3 backend/server.py evaluate --repo "$GITHUB_WORKSPACE/game" \
+            --baseline "$GAME_SHA" --candidate "$GAME_SHA" --mode showdown \
+            --first-seed 0 --count 4 --out "$RUNNER_TEMP/receipt.json" || status=$?
+          if [ -f "$RUNNER_TEMP/receipt.json" ]; then cat "$RUNNER_TEMP/receipt.json"; fi
+          exit "$status"
+
+      - name: Verify the receipt (server.py verify)
+        working-directory: night-watch
+        run: python3 backend/server.py verify --receipt "$RUNNER_TEMP/receipt.json"
+
+      - name: Check the receipt
+        working-directory: night-watch
+        run: |
+          python3 - "$RUNNER_TEMP/receipt.json" <<'PY'
+          import json
+          import os
+          import sys
+
+          sha = os.environ["GAME_SHA"]
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              receipt = json.load(handle)
+
+          def zero(value):
+              # The paired counts are JSON integers; [], false or 0.0 is not a count of zero.
+              return type(value) is int and value == 0
+
+          samples = receipt.get("samples") or {}
+          paired = receipt.get("paired") or {}
+          checks = [
+              ("schema is night-watch-receipt/1", receipt.get("schema") == "night-watch-receipt/1"),
+              ("mode is showdown", receipt.get("mode") == "showdown"),
+              ("candidate commit is the game SHA", (receipt.get("candidate") or {}).get("commit") == sha),
+              ("baseline commit is the game SHA", (receipt.get("baseline") or {}).get("commit") == sha),
+              ("rulesTests.state is passed", (receipt.get("rulesTests") or {}).get("state") == "passed"),
+              ("seeds.games is 8", (receipt.get("seeds") or {}).get("games") == 8),
+              ("candidate played 8 games", (samples.get("candidate") or {}).get("games") == 8),
+              ("baseline played 8 games", (samples.get("baseline") or {}).get("games") == 8),
+              ("paired.changedGames is 0", zero(paired.get("changedGames"))),
+              ("paired.changedDeals is 0", zero(paired.get("changedDeals"))),
+          ]
+          failed = [name for name, ok in checks if not ok]
+          for name, ok in checks:
+              print("%s %s" % ("ok  " if ok else "FAIL", name))
+          if failed:
+              print("Receipt check failed: %s" % "; ".join(failed), file=sys.stderr)
+              sys.exit(1)
+          print("Receipt check passed: %s game tests, %d games per revision, no changed outcomes." % (
+              receipt["rulesTests"].get("tests"), samples["candidate"]["games"]))
+          PY
