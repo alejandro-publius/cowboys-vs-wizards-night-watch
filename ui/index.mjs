@@ -10,7 +10,7 @@ const factionMetrics = [
 const seatMetrics = [["first", "First seat"], ["second", "Second seat"]];
 const openingSides = [["cowboy", "Cowboys"], ["wizard", "Wizards"]];
 const winners = new Map([["cowboy", "Cowboys"], ["wizard", "Wizards"], ["draw", "Draw"]]);
-const percent = (wins, count) => (100 * wins / count).toFixed(1) + "%";
+const percent = (wins, count) => (100 * wins / count).toFixed(2) + "%";
 const number = new Intl.NumberFormat();
 const plural = (value, unit, units = unit + "s") => number.format(value) + " " + (value === 1 ? unit : units);
 const outOf = (part, whole, unit, units) => number.format(part) + " of " + plural(whole, unit, units);
@@ -21,8 +21,8 @@ const seedRange = (report) => number.format(report.firstSeed) + "–" + number.f
 const dealUnits = (mode) => mode === "showdown" ? ["Showdown deal", "Showdown deals"] : ["lane match", "lane matches"];
 
 function difference(before, after, count) {
-  const change = Number((100 * (after - before) / count).toFixed(1));
-  return (change > 0 ? "+" : "") + change.toFixed(1) + " pp";
+  const change = Number((100 * (after - before) / count).toFixed(2));
+  return (change > 0 ? "+" : "") + change.toFixed(2) + " pp";
 }
 
 // Crew's AppApiError message is "API <status>: <raw body>". Night Watch answers {"error": "..."}; Crew's proxy in
