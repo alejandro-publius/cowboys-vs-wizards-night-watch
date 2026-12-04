@@ -47,8 +47,20 @@
       "implementation": "Codex local compatibility candidate"
     },
     {
-      "description": "0.3.0 release metadata: app version 0.3.0",
-      "files": ["app.json"],
+      "description": "Night Watch 0.3.0 release changes: app version 0.3.0 and updated backend, tests and UI",
+      "files": [
+        "app.json",
+        "backend/balance.py",
+        "backend/lean.py",
+        "backend/server.py",
+        "backend/showdown_sim.mjs",
+        "backend/test_night_watch.py",
+        "backend/test_paired_receipts.py",
+        "backend/test_release_checkout.py",
+        "backend/test_verify_command.py",
+        "ui/index.mjs",
+        "ui/panel.css"
+      ],
       "applied_on": "b5405a9856b83a982412b159ea176402a5c443c6",
       "implementation": "Kiro CLI"
     }
