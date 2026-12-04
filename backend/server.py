@@ -2,6 +2,8 @@
 
 Run without arguments to serve HTTP on 127.0.0.1 (port from the PORT variable).
 Run `python3 backend/server.py run --scheduled --mode showdown` for one check, as a cron command.
+Run `python3 backend/server.py verify --receipt FILE` to check one receipt's consistency offline; `evaluate` runs
+the rules tests and bots.
 """
 
 import argparse
@@ -19,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import balance
 import issues
+import lean
 
 APP_ID = "kiroween-night-watch"
 SCHEDULE_OWNER = "app:kiroween-night-watch/balance"
@@ -387,6 +390,92 @@ def issues_cli(args):
     return 0
 
 
+def _share(metric):
+    if metric["share"] is None:
+        return "n/a"
+    return "%.2f%% (95%% CI %.2f-%.2f%%)" % (metric["share"], metric["ci95"][0], metric["ci95"][1])
+
+
+def _plural(number, noun):
+    return "%d %s%s" % (number, noun, "" if number == 1 else "s")
+
+
+def verify_summary(receipt, found):
+    """Report lines for a receipt that lean.recheck accepted, with the counts behind its verdicts."""
+    seeds, counts = receipt["seeds"], receipt["samples"]["candidate"]
+    measured, band = receipt["measured"]["candidate"], receipt["band"]
+    cand, base = receipt["candidate"]["commit"], receipt["baseline"]["commit"]
+    games = _plural(seeds["games"], "game")
+    if seeds["gamesPerDeal"] != 1:
+        games = "%s x %d = %s" % (_plural(seeds["deals"], "deal"), seeds["gamesPerDeal"], games)
+    lines = [
+        "%s receipt (%s): candidate %s, baseline %s; seeds %d-%d, %s." % (
+            "Showdown" if receipt["mode"] == "showdown" else "Lane duel", receipt["schema"], cand[:12],
+            "is the same commit" if base == cand else base[:12], seeds["from"], seeds["to"], games),
+        "Candidate counts: %s, %s, %s; %s, %s." % (
+            _plural(counts["cowboy"], "Cowboy win"), _plural(counts["wizard"], "Wizard win"), _plural(counts["draw"], "draw"),
+            _plural(counts["first"], "first-player win"), _plural(counts["second"], "second-player win")),
+        "Shares of %s: first player %s; Cowboy %s." % (
+            _plural(measured["firstPlayer"]["decisive"], "decisive game"), _share(measured["firstPlayer"]),
+            _share(measured["cowboy"])),
+        "Lean verdict: %s (%s). Findings: %s." % (
+            receipt["lean"]["verdict"], "target band %g-%g%%" % (band["low"], band["high"]) if band else "no target band",
+            len(found) or "none"),
+    ]
+    lines += ["  - " + finding["title"] for finding in found]
+    paired = receipt.get("paired")
+    if paired is not None:
+        # Older receipts have no paired block; newer Showdown receipts carry one that lean.recheck recomputes.
+        lines.append("Paired with the baseline: %d of %s changed winner, in %d of %s." % (
+            paired["changedGames"], _plural(paired["games"], "game"), paired["changedDeals"], _plural(seeds["deals"], "deal")))
+        for side in ("cowboy", "wizard"):
+            entry = paired["byStartingSide"][side]
+            lines.append("  %s first: %d of %s changed; Cowboy wins: %d in the baseline, %d in the candidate." % (
+                side.capitalize(), entry["changedGames"], _plural(entry["games"], "game"), entry["baselineCowboyWins"],
+                entry["candidateCowboyWins"]))
+    return lines
+
+
+def verify_cli(args):
+    """Offline consistency check of one receipt file with lean.recheck, the check issue publication relies on.
+
+    It reads the file and runs nothing: no rules tests, bots, Git, Node, gh, schedule or commands the receipt lists.
+    """
+    path = args.receipt
+    try:
+        with open(path, encoding="utf-8") as handle:
+            receipt = json.load(handle)
+        found = lean.recheck(receipt)
+        lines = verify_summary(receipt, found)
+    except OSError as error:
+        reason = "The file could not be read (%s)." % (error.strerror or error)
+    except UnicodeDecodeError:
+        reason = "The file is not UTF-8 text."
+    except json.JSONDecodeError as error:
+        reason = "The file is not valid JSON (%s)." % error
+    except RecursionError:
+        reason = "The receipt nests too deeply to check."
+    except KeyError as error:
+        reason = "The receipt has no %s field." % error
+    except ValueError as error:
+        # recheck explains each disagreement in a sentence; a bare arithmetic message means impossible counts.
+        reason = str(error) if str(error).endswith(".") else "The receipt's counts are out of range (%s)." % error
+    except ArithmeticError as error:
+        reason = "The receipt's counts are out of range (%s)." % error
+    except (TypeError, AttributeError, IndexError) as error:
+        reason = "A receipt field has the wrong type or shape (%s)." % error
+    else:
+        print("Night Watch verified receipt consistency: %s" % path)
+        for line in lines:
+            print("  " + line)
+        print("This checks the receipt's consistency only: its shares, verdicts and findings agree with its recorded"
+              " counts. Nothing was run, including the commands it lists; the separate evaluate command runs the"
+              " rules tests and bots.")
+        return 0
+    print("Night Watch did not verify %s. %s" % (path, reason), file=sys.stderr)
+    return 1
+
+
 def schedule_cli(args):
     crew = shutil.which("kirocrew")
     if not crew:
@@ -440,11 +529,21 @@ def main(argv):
     source.add_argument("--report", default="latest", help="stored report id, or latest")
     publish.add_argument("--repo", help="GitHub owner/name (defaults to the receipt's repository)")
     publish.add_argument("--publish", action="store_true", help="really create issues; without it this is a dry run")
+    verify = commands.add_parser(
+        "verify", help="verify receipt consistency offline; runs no rules or bots (evaluate does)",
+        description="Verify receipt consistency offline. Night Watch recomputes the receipt's measurements, verdicts"
+                    " and findings from its own recorded counts with the check that issue publication uses, then"
+                    " reports those counts. It reads only the file: no rules tests, bots, Git, Node, gh, schedule or"
+                    " commands listed in the receipt are run. The separate evaluate command runs the rules tests and"
+                    " bots and writes a new receipt. Exits 1 when the file is unreadable, malformed or inconsistent.")
+    verify.add_argument("--receipt", required=True, metavar="FILE", help="receipt JSON file, such as one from evaluate --out")
     args = parser.parse_args(argv)
     if args.command == "evaluate":
         return evaluate_cli(args)
     if args.command == "issues":
         return issues_cli(args)
+    if args.command == "verify":
+        return verify_cli(args)
     if args.command == "schedule":
         return schedule_cli(args)
     if args.command == "run":
