@@ -161,10 +161,10 @@ class ShowdownModeTests(unittest.TestCase):
         self.assertEqual(report["candidate"]["counts"]["games"], 4)
         self.assertEqual(Path(repo, key).read_text(), dirty)
 
-    def test_config_accepts_only_known_modes_and_keeps_lanes_default(self):
+    def test_config_accepts_only_known_modes_and_defaults_to_showdown(self):
         repo = git_checkout_fixture(self)
-        self.assertEqual(balance.DEFAULT_CONFIG["mode"], "lanes")
-        self.assertEqual(balance.validate_config({"repo": repo, "mode": "showdown"})["mode"], "showdown")
+        self.assertEqual(balance.validate_config({"repo": repo})["mode"], "showdown")
+        self.assertEqual(balance.validate_config({"repo": repo, "mode": "lanes"})["mode"], "lanes")
         with self.assertRaises(balance.ConfigError):
             balance.validate_config({"repo": repo, "mode": "trail"})
 
