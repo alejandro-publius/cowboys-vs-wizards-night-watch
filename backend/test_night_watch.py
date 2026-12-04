@@ -229,7 +229,8 @@ class ShowdownModeTests(unittest.TestCase):
         # Seed 0: the first seat wins both games. Seed 1: Cowboys win both. Seed 2: two draws.
         self.assertEqual(counts, {"games": 6, "cowboy": 3, "wizard": 1, "draw": 2, "first": 3, "second": 1,
                                   "byStartingSide": {"cowboy": {"cowboy": 2, "wizard": 0, "draw": 1},
-                                                     "wizard": {"cowboy": 1, "wizard": 1, "draw": 1}}})
+                                                     "wizard": {"cowboy": 1, "wizard": 1, "draw": 1}},
+                                  "outcomes": "CWCCDD"})
 
 
 SHA_A = "a" * 40

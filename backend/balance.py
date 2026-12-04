@@ -378,6 +378,13 @@ def parse_showdown(data, config):
     if seats["cowboy"]["cowboy"] + seats["wizard"]["wizard"] != counts["first"]:
         raise CheckError("The Showdown seat counts disagree with the first-player wins.")
     counts["byStartingSide"] = seats
+    # Optional per-game stream (C/W/D, each seed's cowboy-first game then its wizard-first game).
+    # It must reproduce every count above; output without one is accepted as before.
+    if "outcomes" in data:
+        problem = lean.stream_problem(data["outcomes"], counts, counts["games"])
+        if problem:
+            raise CheckError("The Showdown outcome stream %s." % problem)
+        counts["outcomes"] = data["outcomes"]
     return counts
 
 

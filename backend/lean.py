@@ -3,9 +3,16 @@
 A lean compares one revision's measured first-player and Cowboy shares with an
 operator-configured target band. It is separate from the shift check in
 balance.judge, which compares the candidate with the baseline.
+
+A Showdown sample may also carry an outcome stream, counts["outcomes"]: one C
+(Cowboy win), W (Wizard win) or D (draw) per game, seed by seed, the cowboy-first
+game before the wizard-first game. When both samples carry a valid stream, the
+receipt's "paired" summary counts the matched games whose result changed. It is
+derived from the two streams alone, and recheck rebuilds it from them.
 """
 
 import hashlib
+import json
 import math
 import re
 
@@ -17,6 +24,10 @@ METHOD = {
             " in Showdown mode each deal is played twice, once with each faction moving first.",
 }
 NO_CARD_DATA = {"measured": False, "note": "The runner records faction and seat outcomes only. No per-card data is measured."}
+OUTCOME_LABELS = {"C": "cowboy", "W": "wizard", "D": "draw"}
+STARTERS = ("cowboy", "wizard")  # the order of each deal's two games in an outcome stream
+OUTCOME_STREAM = re.compile(r"[CWD]*")
+PAIRED_EXAMPLES = 5
 
 
 def validate_band(value):
@@ -121,6 +132,68 @@ def findings(receipt):
     return out
 
 
+def exact(value, expected):
+    """Equality that also requires the same JSON types, so true or 2.0 never passes for 1 or 2."""
+    return json.dumps(value, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
+def stream_counts(stream):
+    """The Showdown counts that a well-formed outcome stream implies."""
+    seats = {starter: {label: stream[offset::2].count(symbol) for symbol, label in OUTCOME_LABELS.items()}
+             for offset, starter in enumerate(STARTERS)}
+    return {
+        "games": len(stream), "cowboy": stream.count("C"), "wizard": stream.count("W"), "draw": stream.count("D"),
+        "first": seats["cowboy"]["cowboy"] + seats["wizard"]["wizard"],
+        "second": seats["cowboy"]["wizard"] + seats["wizard"]["cowboy"],
+        "byStartingSide": seats,
+    }
+
+
+def stream_problem(stream, counts, games):
+    """None when stream is an outcome stream of `games` games (two per deal) that agrees with counts; else what is wrong."""
+    if not isinstance(stream, str) or not OUTCOME_STREAM.fullmatch(stream):
+        return "is not an ASCII string of C, W and D"
+    if len(stream) != games:
+        return "has %d games, not %d" % (len(stream), games)
+    implied = stream_counts(stream)
+    faction, seat = ("games", "cowboy", "wizard", "draw"), ("first", "second", "byStartingSide")
+    if not exact([counts.get(key) for key in faction], [implied[key] for key in faction]):
+        return "disagrees with the faction counts"
+    if not exact([counts.get(key) for key in seat], [implied[key] for key in seat]):
+        return "disagrees with the starting-seat counts"
+    return None
+
+
+def paired_outcomes(mode, first_seed, deals, baseline, candidate):
+    """Game-by-game changes between baseline and candidate on the same Showdown deals.
+
+    None unless both samples carry an outcome stream that agrees with their own counts. The result
+    holds counts of this sample only; no rate, interval or significance is derived from them.
+    """
+    if mode != "showdown":
+        return None
+    for counts in (baseline, candidate):
+        if not isinstance(counts, dict) or stream_problem(counts.get("outcomes"), counts, 2 * deals):
+            return None
+    base, cand = baseline["outcomes"], candidate["outcomes"]
+    changed = [index for index, (old, new) in enumerate(zip(base, cand)) if old != new]
+    sides = {starter: {
+        "games": deals,
+        "changedGames": sum(1 for index in changed if index % 2 == offset),
+        "baselineCowboyWins": base[offset::2].count("C"),
+        "candidateCowboyWins": cand[offset::2].count("C"),
+    } for offset, starter in enumerate(STARTERS)}
+    return {
+        "games": 2 * deals,
+        "changedGames": len(changed),
+        "changedDeals": len({index // 2 for index in changed}),
+        "byStartingSide": sides,
+        "examples": [{"seed": first_seed + index // 2, "first": STARTERS[index % 2],
+                      "baseline": OUTCOME_LABELS[base[index]], "candidate": OUTCOME_LABELS[cand[index]]}
+                     for index in changed[:PAIRED_EXAMPLES]],
+    }
+
+
 def build_receipt(record, provenance):
     """The compact versioned receipt for one Night Watch record. provenance holds trusted local values."""
     base, cand = record["baseline"], record["candidate"]
@@ -155,12 +228,15 @@ def build_receipt(record, provenance):
         "runner": provenance.get("runner"),
         "commands": provenance.get("commands", []),
     }
+    paired = paired_outcomes(mode, record["firstSeed"], record["count"], base["counts"], cand["counts"])
+    if paired is not None:
+        receipt["paired"] = paired
     receipt["findings"] = findings(receipt) if record["state"] != "failed" else []
     return receipt
 
 
 def recheck(receipt):
-    """Recompute measurements, verdicts and findings from the raw counts. Raise ValueError when they disagree.
+    """Recompute measurements, verdicts, findings and the paired summary from the raw counts. Raise ValueError when they disagree.
 
     Publication uses this so an edited or truncated receipt cannot produce an issue.
     """
@@ -178,6 +254,8 @@ def recheck(receipt):
     samples = receipt["samples"]["candidate"]
     if not samples:
         raise ValueError("The receipt has no candidate counts, so it has no findings.")
+    if not isinstance(samples, dict):
+        raise ValueError("The receipt's candidate counts are not a JSON object.")
     games = receipt["seeds"]["games"]
     if samples.get("games", games) != games or samples["cowboy"] + samples["wizard"] + samples["draw"] != games:
         raise ValueError("The receipt's candidate counts do not add up to its %d games." % games)
@@ -190,4 +268,28 @@ def recheck(receipt):
     expected = findings(receipt) if receipt["shift"]["state"] != "failed" else []
     if expected != receipt["findings"]:
         raise ValueError("The receipt's findings do not match its verdicts.")
+    recheck_paired(receipt)
     return expected
+
+
+def recheck_paired(receipt):
+    """Check every outcome stream against its sample, then rebuild the paired summary. Raise ValueError when they disagree.
+
+    A receipt without streams or a paired summary (any receipt made before they existed) passes unchanged.
+    """
+    seeds, samples = receipt["seeds"], receipt["samples"]
+    for side in ("candidate", "baseline"):
+        counts = samples.get(side)
+        if not isinstance(counts, dict) or "outcomes" not in counts:
+            continue
+        if receipt["mode"] != "showdown" or seeds["gamesPerDeal"] != 2:
+            raise ValueError("The receipt's %s outcome stream needs a Showdown sample of two games per deal." % side)
+        problem = stream_problem(counts["outcomes"], counts, seeds["games"])
+        if problem:
+            raise ValueError("The receipt's %s outcome stream %s." % (side, problem))
+    paired = paired_outcomes(receipt["mode"], seeds["from"], seeds["deals"], samples.get("baseline"), samples.get("candidate"))
+    if not exact(receipt.get("paired"), paired):
+        raise ValueError("The receipt's paired outcome changes do not match its outcome streams.")
+    if paired and paired["changedGames"] and receipt["baseline"]["commit"] == receipt["candidate"]["commit"]:
+        raise ValueError("The receipt reports changed games between a commit and itself.")
+    return paired
