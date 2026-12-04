@@ -2,11 +2,18 @@
   "repository": "https://github.com/alejandro-publius/cowboys-vs-wizards",
   "commit": "471e3604f954970bf97d79ee93a6362edaaf2755",
   "path": "apps/night-watch",
+  "release": {
+    "version": "0.3.0",
+    "basis": "historical mirror plus local patches",
+    "mirror_commit": "bb37f6f9720e8710e62ec656d8d4102768f68207",
+    "mirror_version": "0.2.0",
+    "note": "commit is the game commit of the last byte-for-byte sync (mirror commit bb37f6f). Version 0.3.0 adds the local_patches below and is not a sync of a newer game commit. CI tests against game commit 483a0bf755c4ccb838f7004443e9b29502ab5ed2, which is a test target, not a sync source."
+  },
   "packaged_by": "Codex",
   "synchronized_by": "Kiro CLI (K-079)",
   "implementation_attribution": "See README and upstream Kiro Night Watch evidence",
   "runtime_parity": {
-    "status": "Base mirror bb37f6f was byte-identical to apps/night-watch at the source commit. See local_patches for follow-up exceptions.",
+    "status": "Base mirror bb37f6f was byte-identical to apps/night-watch at the source commit. The blobs below are from that sync. A file listed in local_patches no longer matches its blob; every other file listed here still does.",
     "method": "git archive of the source commit; git hash-object of each mirror file compared with its upstream blob",
     "files": {
       "LICENSE": "c51f423578d04617adc7ed65fba5be22487855a7",
@@ -21,13 +28,14 @@
       "ui/panel.css": "23ee1b709a62abe58751b30c7b131c6abca31a22"
     },
     "mirror_only": [
+      ".github/workflows/ci.yml",
       ".gitignore",
       "README.md",
       "SOURCE.json",
       "docs/evidence/"
     ],
     "differs_from_upstream": {
-      "README.md": "mirror-specific README (root install and test paths); upstream apps/night-watch/README.md is not copied"
+      "README.md": "mirror-specific README (front page, root install, test and CI paths); upstream apps/night-watch/README.md is not copied"
     }
   },
   "local_patches": [
@@ -35,7 +43,14 @@
       "description": "Restore the full test context for lockfile-bearing Showdown candidates",
       "files": ["backend/balance.py", "backend/test_night_watch.py"],
       "applied_on": "bb37f6f9720e8710e62ec656d8d4102768f68207",
+      "commit": "b5405a9856b83a982412b159ea176402a5c443c6",
       "implementation": "Codex local compatibility candidate"
+    },
+    {
+      "description": "0.3.0 release metadata: app version 0.3.0",
+      "files": ["app.json"],
+      "applied_on": "b5405a9856b83a982412b159ea176402a5c443c6",
+      "implementation": "Kiro CLI"
     }
   ],
   "upstreamed_patches": [
