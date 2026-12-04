@@ -636,10 +636,20 @@ def file_sha256(path):
 
 
 def provenance(repo, record):
-    """Trusted local values for the receipt: repository slug, rule blobs, runner identity and commands."""
+    """Trusted local values for the receipt: repository slug, rule blobs, runner identity and commands.
+
+    Command paths are relative to the Night Watch app root, so they run the same from a standalone clone
+    or from apps/night-watch in a game checkout. NIGHT_WATCH_GAME_CHECKOUT names the game checkout.
+    """
     mode = record.get("mode", "lanes")
     base, cand = record["baseline"]["commit"], record["candidate"]["commit"]
     first, count = record["firstSeed"], record["count"]
+
+    def number(value):
+        # Shortest text that parses back to the same float; "%g" keeps only 6 significant digits.
+        value = float(value)
+        return "%d" % value if value.is_integer() else repr(value)
+
     try:
         node = node_command()
         result = run_command([node, "--version"], None, GIT_TIMEOUT, "Node")
@@ -647,17 +657,18 @@ def provenance(repo, record):
     except CheckError:
         node_version = None
     rules = "prototypes/showdown/rules.js" if mode == "showdown" else "src/game/rules.js"
-    evaluate = ["python3", "apps/night-watch/backend/server.py", "evaluate", "--repo", "<checkout>",
+    checkout = '"$NIGHT_WATCH_GAME_CHECKOUT"'
+    evaluate = ["python3", "backend/server.py", "evaluate", "--repo", checkout,
                 "--baseline", base, "--candidate", cand, "--mode", mode,
-                "--first-seed", str(first), "--count", str(count)]
+                "--first-seed", str(first), "--count", str(count), "--threshold", number(record["threshold"])]
     if record.get("band"):
-        evaluate += ["--band-low", "%g" % record["band"]["low"], "--band-high", "%g" % record["band"]["high"]]
+        evaluate += ["--band-low", number(record["band"]["low"]), "--band-high", number(record["band"]["high"])]
     evaluate += ["--out", "receipt.json"]
     if mode == "showdown":
-        runner = {"path": "apps/night-watch/backend/showdown_sim.mjs", "sha256": file_sha256(SHOWDOWN_RUNNER), "node": node_version}
+        runner = {"path": "backend/showdown_sim.mjs", "sha256": file_sha256(SHOWDOWN_RUNNER), "node": node_version}
         direct = [
-            "git -C <checkout> archive --format=tar %s -- %s | tar -x -C <snapshot>" % (cand, " ".join(SHOWDOWN_PATHS)),
-            "node apps/night-watch/backend/showdown_sim.mjs <snapshot> %d %d out.json" % (first, count),
+            "git -C %s archive --format=tar %s -- %s | tar -x -C <snapshot>" % (checkout, cand, " ".join(SHOWDOWN_PATHS)),
+            "node backend/showdown_sim.mjs <snapshot> %d %d out.json" % (first, count),
         ]
         bot = "playTurn level 2 (both seats)"
     else:

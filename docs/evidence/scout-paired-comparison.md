@@ -31,31 +31,32 @@ Other recorded examples are seeds 88 and 118 (Cowboy opening, Cowboy → Wizard)
 
 ## Scope
 
-All results are bot-versus-bot games on seeds 0–999. No human games were measured. The two commits differ only in `src/game/showdown/rules.js` and `tests/game/showdown-fair-bot.test.js`, so the 23 flips are attributable to that change for this bot and these deals only. They say nothing about other bots, other seeds or human play. This comparison does not add a native schedule and does not test an installed UI.
+The sample is 2,000 game pairs: 1,000 deals on seeds 0–999, each played from both openings on both revisions, with the default `playTurn` level-2 bot in both seats. No human games were measured. The aggregate results come from the [earlier report](https://github.com/alejandro-publius/cowboys-vs-wizards/blob/483a0bf755c4ccb838f7004443e9b29502ab5ed2/docs/evidence/night-watch-showdown.md). The two commits differ only in `src/game/showdown/rules.js` and `tests/game/showdown-fair-bot.test.js`, so the 23 flips are attributable to that change for this bot and these deals only. They say nothing about other bots, other seeds or human play. This comparison does not add a native schedule and does not test an installed UI.
 
 ## Reproduce
 
-Run this from the root of a `cowboys-vs-wizards` checkout that contains both commits, using Node and Python 3:
+Run these from the root of the standalone Night Watch app, using Node and Python 3. Set `NIGHT_WATCH_GAME_CHECKOUT` to the absolute path of a `cowboys-vs-wizards` checkout that contains both commits:
 
 ```sh
-python3 apps/night-watch/backend/server.py evaluate --repo "$PWD" \
+python3 backend/server.py evaluate --repo "$NIGHT_WATCH_GAME_CHECKOUT" \
   --baseline a9aa8280e574bd662405bfe60454db5a81466afd \
   --candidate 3dd47f1fb668f1b42edd72b50c898a0b1e622d74 \
-  --mode showdown --first-seed 0 --count 1000 --out receipt.json
+  --mode showdown --first-seed 0 --count 1000 --threshold 10 --out receipt.json
 ```
 
 `evaluate` reruns the rule tests and both bots on every deal and writes a fresh receipt. It does not change saved Night Watch settings or history.
 
-After the coordinated release, the receipt can be checked offline:
+To check the paired receipt offline:
 
 ```sh
-python3 apps/night-watch/backend/server.py verify --receipt scout-paired-receipt.json
+python3 backend/server.py verify --receipt docs/evidence/scout-paired-receipt.json
 ```
 
 `verify` does not play any games. It checks that the receipt is internally consistent. To confirm the results themselves, rerun `evaluate`.
 
 ## Records
 
-- Paired receipt: [scout-paired-receipt.json](scout-paired-receipt.json). The coordinator will add this file after the combined code is tested.
+- Earlier aggregate report: [night-watch-showdown.md](https://github.com/alejandro-publius/cowboys-vs-wizards/blob/483a0bf755c4ccb838f7004443e9b29502ab5ed2/docs/evidence/night-watch-showdown.md) at game commit `483a0bf`.
+- Paired receipt: [scout-paired-receipt.json](scout-paired-receipt.json).
 - Simulator used for the aggregate run: `showdown_sim.mjs`, SHA-256 `fb58b78a932f5b603f597a1d1db2829a444a9741e5e450633ae8a2917e0335b3`, Node v26.0.0.
 - Runner used for the per-game control: SHA-256 `39732c644326a841e230ae8b8d17ebddf89b46679ad8bd7ef762ce33db5988d8`.
